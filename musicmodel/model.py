@@ -19,6 +19,7 @@ class Model(nn.Module):
         queue_size=4096,
         momentum=0.999,
         train_encodec=False,
+        encodec_config=None,
     ):
         super().__init__()
 
@@ -28,7 +29,7 @@ class Model(nn.Module):
         # AUDIO ENCODER
         # =========================
 
-        self.encodec = EncodecModel.from_pretrained(
+        self.encodec = EncodecModel(encodec_config) if encodec_config is not None else EncodecModel.from_pretrained(
             "facebook/encodec_24khz"
         )
 

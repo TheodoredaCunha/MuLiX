@@ -9,3 +9,4 @@ checkpoints/
 *.pth
 *.pt
 *.ckpt
+/.hf-tools/

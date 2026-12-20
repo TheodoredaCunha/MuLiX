@@ -3,7 +3,7 @@ from typing import List, Optional, Sequence, Union
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import AutoModel, AutoTokenizer
+from transformers import AutoConfig, AutoModel, AutoTokenizer
 
 
 TextInput = Union[str, Sequence[str]]
@@ -18,10 +18,14 @@ class E5TextEncoder(nn.Module):
 		model_name: str = "intfloat/e5-base-v2",
 		device: Optional[Union[str, torch.device]] = None,
 		freeze: bool = True,
+		from_config: bool = False,
 	):
 		super().__init__()
 		self.tokenizer = AutoTokenizer.from_pretrained(model_name)
-		self.encoder = AutoModel.from_pretrained(model_name, add_pooling_layer=False)
+		if from_config:
+			self.encoder = AutoModel.from_config(AutoConfig.from_pretrained(model_name), add_pooling_layer=False)
+		else:
+			self.encoder = AutoModel.from_pretrained(model_name, add_pooling_layer=False)
 		if self.encoder.config.model_type != "bert":
 			raise ValueError("E5TextEncoder requires a BERT-based E5 model")
 		self.embedding_dim = self.encoder.config.hidden_size
