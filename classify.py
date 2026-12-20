@@ -28,15 +28,7 @@ class MuLiX:
         modules.load_state_dict(load_file(folder / "model.safetensors"), strict=True)
         modules.eval().to(device)
 
-    @torch.inference_mode()
-    def classify(self, path, labels):
-        if isinstance(labels, str) or not labels or any(not s.strip() for s in labels):
-            raise ValueError("Provide a list of nonempty candidate captions")
-        with sf.SoundFile(path) as f:
-            rate = f.samplerate
-            samples = f.read(rate * 10, dtype="float32", always_2d=True)
-        if not len(samples):
-            raise ValueError("Empty audio file")
+    def _encode_segment(self, samples, rate):
         x = torch.from_numpy(samples.T.copy())
         if rate != 24000:
             x = torchaudio.functional.resample(x, rate, 24000)
@@ -44,7 +36,35 @@ class MuLiX:
         x = torch.nn.functional.pad(x, (0, 240000 - x.numel())).to(self.device)
         a = self.audio
         z, h, *_ = a._encode_audio(x, a.encodec, a.code_embedding, a.audio_pool, a.audio_proj)
-        audio = self.model.encode_audio(h, z)
+        return self.model.encode_audio(h, z)
+
+    def _encode_track(self, path):
+        total = None
+        weight_sum = 0.0
+        with sf.SoundFile(path) as f:
+            frames = f.samplerate * 10
+            for samples in f.blocks(blocksize=frames, dtype="float32", always_2d=True):
+                embedding = self._encode_segment(samples, f.samplerate)
+                # Give a padded tail credit only for its recorded duration.
+                weight = len(samples) / frames
+                if total is None:
+                    if weight < 1:
+                        return embedding
+                    total = embedding
+                else:
+                    total = total + weight * embedding
+                weight_sum += weight
+        if total is None:
+            raise ValueError("Empty audio file")
+        if weight_sum == 1:
+            return total
+        return torch.nn.functional.normalize(total / weight_sum, dim=-1)
+
+    @torch.inference_mode()
+    def classify(self, path, labels):
+        if isinstance(labels, str) or not labels or any(not s.strip() for s in labels):
+            raise ValueError("Provide a list of nonempty candidate captions")
+        audio = self._encode_track(path)
         text = self.model.text_projection(self.model.text_encoder(labels))
         sims = (audio @ torch.nn.functional.normalize(text, dim=-1).T)[0]
         scores = (sims / self.model.temperature).softmax(0)

@@ -36,8 +36,12 @@ model = MuLiX()  # use device="cuda" with a CUDA-enabled PyTorch installation
 print(model.classify("song.wav", ["slow piano ballad", "fast dance music"]))
 ```
 
-Audio is mixed to mono, resampled to 24 kHz and cropped or zero-padded to ten seconds.
-Only the opening ten seconds are evaluated. The encoder adds the music caption prompt.
+MuLiX reads the entire recording in consecutive ten-second segments, resamples each
+to 24 kHz and mixes it to mono. Short clips and partial final segments are zero-padded.
+For longer tracks, MuLiX averages normalized segment embeddings by recorded duration
+and L2-normalizes the result before scoring captions. For example, the final five
+seconds of a 25-second song count half as much as each full segment.
+The encoder adds the music caption prompt.
 Each result reports cosine similarity and a softmax score across the supplied captions
 at temperature 0.07. Scores depend on the candidate set and are not calibrated probabilities.
 The model will rank candidates even when none fit. No benchmark accuracy is claimed.
