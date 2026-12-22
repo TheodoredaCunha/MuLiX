@@ -14,7 +14,7 @@ from tqdm import tqdm
 
 from language_model import E5TextEncoder
 from musicmodel.contrastive import TextAudioContrastiveModel
-from musicmodel.model import Model as AudioModel
+from musicmodel.model import AudioEncoder, Model as AudioModel
 
 
 class MusicBenchDataset(Dataset):
@@ -136,7 +136,7 @@ def collate_batch(batch):
 
 
 def encode_audio_batch(
-    audio_model: AudioModel,
+    audio_model: AudioEncoder,
     audio: torch.Tensor,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     h_audio = []
@@ -167,7 +167,7 @@ def load_hyperparameters(config_path: str = "hyperparameters.json") -> Dict[str,
     return data
 
 
-def load_musicconrec_weights(audio_model: AudioModel, weights_path: Path) -> None:
+def load_musicconrec_weights(audio_model: AudioEncoder, weights_path: Path) -> None:
     if not weights_path.is_file():
         raise FileNotFoundError(f"MusicConRec weights not found: {weights_path}")
 
@@ -208,7 +208,7 @@ def _apply_freeze_ratio(
 
 
 def configure_musicconrec_freezing(
-    audio_model: AudioModel,
+    audio_model: AudioEncoder,
     freeze_ratio: float,
 ) -> Tuple[int, int]:
     for parameter in audio_model.parameters():
@@ -241,7 +241,7 @@ def configure_text_encoder_freezing(
 @torch.no_grad()
 def validate(
     model: TextAudioContrastiveModel,
-    audio_model: AudioModel,
+    audio_model: AudioEncoder,
     loader: DataLoader,
     device: torch.device,
 ) -> Dict[str, float]:
@@ -343,7 +343,9 @@ def train(args: argparse.Namespace) -> None:
         ratio = getattr(args, name)
         if not math.isfinite(ratio) or not 0.0 <= ratio <= 1.0:
             raise ValueError(f"{name.replace('_', ' ')} must be between 0.0 and 1.0")
-    output_path = Path(args.output)
+    no_chord_beat = getattr(args, "no_chord_beat", False)
+    output_path = Path(args.output or ("checkpoints/mulix_no_chord_beat.pt"
+                                      if no_chord_beat else args.default_output))
     metrics_path = (
         Path(args.metrics_output)
         if args.metrics_output
@@ -376,16 +378,16 @@ def train(args: argparse.Namespace) -> None:
     if len(validation_dataset) < 2:
         raise ValueError("At least two validation rows are required for contrastive validation")
 
-    project_root = Path(__file__).resolve().parent
-    musicconrec_weights = Path(args.musicconrec_weights)
-    if not musicconrec_weights.is_absolute():
-        musicconrec_weights = project_root / musicconrec_weights
-
-    audio_model = AudioModel(train_encodec=False)
+    weights = args.musicconrec_weights or (
+        args.no_chord_weights if no_chord_beat else args.default_musicconrec_weights
+    )
+    musicconrec_weights = Path(__file__).resolve().parent / weights
+    audio_model = AudioEncoder() if no_chord_beat else AudioModel(train_encodec=False)
     load_musicconrec_weights(audio_model, musicconrec_weights)
+    print(f"Loaded MusicConRec weights from {musicconrec_weights}")
+    freeze_ratio = args.musicconrec_freeze_ratio
     musicconrec_frozen, musicconrec_layer_count = configure_musicconrec_freezing(
-        audio_model,
-        args.musicconrec_freeze_ratio,
+        audio_model, freeze_ratio
     )
     audio_model = audio_model.to(device).eval()
 
@@ -403,7 +405,7 @@ def train(args: argparse.Namespace) -> None:
         embedding_dim=args.embedding_dim,
     ).to(device)
     print(
-        f"MusicConRec frozen audio layers: {musicconrec_frozen}/{musicconrec_layer_count}; "
+        f"Frozen audio layers after EnCodec: {musicconrec_frozen}/{musicconrec_layer_count}; "
         f"E5 frozen layers: {text_frozen}/{text_layer_count}"
     )
 
@@ -466,8 +468,9 @@ def train(args: argparse.Namespace) -> None:
                 "musicconrec_model": audio_model.state_dict(),
                 "text_model": args.text_model,
                 "embedding_dim": args.embedding_dim,
+                "no_chord_beat": no_chord_beat,
                 "musicconrec_weights": str(musicconrec_weights),
-                "musicconrec_freeze_ratio": args.musicconrec_freeze_ratio,
+                "musicconrec_freeze_ratio": freeze_ratio,
                 "text_encoder_freeze_ratio": args.text_encoder_freeze_ratio,
                 "metrics_output": str(metrics_path),
             },
@@ -651,14 +654,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--audio-root", default=hyperparameters.get("audio_root", "dataset"))
     parser.add_argument("--text-model", default=hyperparameters.get("text_model", "intfloat/e5-base-v2"))
-    parser.add_argument(
-        "--musicconrec-weights",
-        default=hyperparameters.get(
-            "musicconrec_weights",
-            "musicconrec_weights/best_model.pth",
+    parser.set_defaults(
+        default_musicconrec_weights=hyperparameters.get(
+            "musicconrec_weights", "musicconrec_weights/best_model.pth"
         ),
-        help="MusicConRec checkpoint used to initialize the audio model",
+        no_chord_weights=hyperparameters.get(
+            "no_chord_weights", "musicconrec_weights/best_model_reconstruction_only.pth"
+        ),
     )
+    parser.add_argument("--musicconrec-weights", help="Override the selected MusicConRec checkpoint")
     parser.add_argument(
         "--musicconrec-freeze-ratio",
         type=float,
@@ -704,7 +708,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=hyperparameters.get("log_every", 10),
         help="Log batch metrics every N batches and always on each epoch's final batch",
     )
-    parser.add_argument("--output", default=hyperparameters.get("output", "checkpoints/mulix_text_audio.pt"))
+    parser.add_argument("--no-chord-beat", action="store_true",
+                        help="Initialize from reconstruction-only MusicConRec without chord-beat")
+    parser.set_defaults(default_output=hyperparameters.get("output", "checkpoints/mulix_text_audio.pt"))
+    parser.add_argument("--output", help="Override the mode-specific checkpoint path")
     parser.add_argument(
         "--metrics-output",
         default=hyperparameters.get("metrics_output"),

@@ -6,24 +6,20 @@ from transformers import EncodecModel
 
 from musicmodel.attention_weighted_pooling import AttentionWeightedPooling
 from musicmodel.projection import ProjectionHead
-from musicmodel.chordbeat_encoder import ChordBeatEncoder
 
 
-class Model(nn.Module):
+class AudioEncoder(nn.Module):
 
     def __init__(
         self,
         codebook_size=1024,
         feature_dim=128,
         proj_dim=128,
-        queue_size=4096,
-        momentum=0.999,
         train_encodec=False,
         encodec_config=None,
     ):
         super().__init__()
 
-        self.momentum = momentum
 
         # =========================
         # AUDIO ENCODER
@@ -52,10 +48,74 @@ class Model(nn.Module):
             out_dim=proj_dim
         )
 
+    def flatten_lstm(self):
+
+        for module in self.modules():
+
+            if isinstance(module, nn.LSTM):
+                module.flatten_parameters()
+
+
+    def _encode_audio(
+        self,
+        audio,
+        encodec,
+        code_embedding,
+        audio_pool,
+        audio_proj
+    ):
+
+        self.flatten_lstm()
+
+        if audio.dim() == 1:
+            audio = audio.unsqueeze(0).unsqueeze(0)
+        elif audio.dim() == 2:
+            audio = audio.unsqueeze(1)
+        elif audio.dim() != 3:
+            raise ValueError(f"Expected audio tensor to have 1, 2, or 3 dims, got shape {tuple(audio.shape)}")
+
+        outputs = encodec.encode(audio)
+
+        audio_codes = outputs["audio_codes"].long()
+        audio_scales = outputs["audio_scales"]
+
+        # Keep original shape for Encodec.decode()
+        codes_for_embedding = audio_codes.squeeze(0).permute(0, 2, 1)
+
+        # Convert discrete codes into embeddings
+        codes_for_embedding = code_embedding(codes_for_embedding)
+
+        # Average over codebooks
+        codes_for_embedding = codes_for_embedding.mean(dim=2)
+
+        h = audio_pool(codes_for_embedding)
+
+        z = audio_proj(h)
+
+        return z, h, audio_codes, audio_scales
+
+
+class Model(AudioEncoder):
+
+    def __init__(
+        self,
+        codebook_size=1024,
+        feature_dim=128,
+        proj_dim=128,
+        queue_size=4096,
+        momentum=0.999,
+        train_encodec=False,
+        encodec_config=None,
+    ):
+        super().__init__(codebook_size, feature_dim, proj_dim, train_encodec, encodec_config)
+
+        self.momentum = momentum
 
         # =========================
         # CHORD ENCODER
         # =========================
+
+        from musicmodel.chordbeat_encoder import ChordBeatEncoder
 
         self.chord_encoder = ChordBeatEncoder(
             input_dim=13,
@@ -108,55 +168,6 @@ class Model(nn.Module):
             "queue_initialized",
             torch.tensor(False)
         )
-
-
-    def flatten_lstm(self):
-
-        for module in self.modules():
-
-            if isinstance(module, nn.LSTM):
-                module.flatten_parameters()
-
-
-    def _encode_audio(
-        self,
-        audio,
-        encodec,
-        code_embedding,
-        audio_pool,
-        audio_proj
-    ):
-
-        self.flatten_lstm()
-
-        if audio.dim() == 1:
-            audio = audio.unsqueeze(0).unsqueeze(0)
-        elif audio.dim() == 2:
-            audio = audio.unsqueeze(1)
-        elif audio.dim() != 3:
-            raise ValueError(f"Expected audio tensor to have 1, 2, or 3 dims, got shape {tuple(audio.shape)}")
-
-        outputs = encodec.encode(audio)
-
-        audio_codes = outputs["audio_codes"].long()
-        audio_scales = outputs["audio_scales"]
-
-        # Keep original shape for Encodec.decode()
-        codes_for_embedding = audio_codes.squeeze(0).permute(0, 2, 1)
-
-        # Convert discrete codes into embeddings
-        codes_for_embedding = code_embedding(codes_for_embedding)
-
-        # Average over codebooks
-        codes_for_embedding = codes_for_embedding.mean(dim=2)
-
-        h = audio_pool(codes_for_embedding)
-
-        z = audio_proj(h)
-
-        return z, h, audio_codes, audio_scales
-
-
 
     def forward(self, audio, chord):
 
