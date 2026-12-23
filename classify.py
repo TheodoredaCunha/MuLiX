@@ -11,21 +11,23 @@ from transformers import EncodecConfig
 
 from language_model import E5TextEncoder
 from musicmodel.contrastive import TextAudioContrastiveModel
-from musicmodel.model import Model
+from musicmodel.model import AudioEncoder, Model
 
 
 class MuLiX:
-    def __init__(self, folder=Path(__file__).parent, device="cpu"):
+    def __init__(self, folder=Path(__file__).parent, device="cpu", *, no_chord_beat=False):
         folder = Path(folder)
         config = json.loads((folder / "config.json").read_text())
         self.device = device
-        self.audio = Model(encodec_config=EncodecConfig.from_pretrained(folder / "encodec"))
+        encoder = AudioEncoder if no_chord_beat else Model
+        weights = "model_no_chord_beat.safetensors" if no_chord_beat else "model.safetensors"
+        self.audio = encoder(encodec_config=EncodecConfig.from_pretrained(folder / "encodec"))
         self.model = TextAudioContrastiveModel(
             text_encoder=E5TextEncoder(folder / "e5", from_config=True),
             embedding_dim=config["embedding_dim"], temperature=config["temperature"]
         )
         modules = torch.nn.ModuleDict({"audio": self.audio, "contrastive": self.model})
-        modules.load_state_dict(load_file(folder / "model.safetensors"), strict=True)
+        modules.load_state_dict(load_file(folder / weights), strict=True)
         modules.eval().to(device)
 
     def _encode_segment(self, samples, rate):
@@ -77,5 +79,7 @@ if __name__ == "__main__":
     parser.add_argument("audio")
     parser.add_argument("labels", nargs="+")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--no-chord-beat", action="store_true",
+                        help="Use MuLiX trained with reconstruction-only MusicConRec")
     args = parser.parse_args()
-    print(json.dumps(MuLiX(device=args.device).classify(args.audio, args.labels), indent=2))
+    print(json.dumps(MuLiX(device=args.device, no_chord_beat=args.no_chord_beat).classify(args.audio, args.labels), indent=2))

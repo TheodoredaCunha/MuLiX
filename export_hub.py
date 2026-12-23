@@ -26,15 +26,28 @@ EncodecConfig.from_pretrained("facebook/encodec_24khz").save_pretrained(out / "e
 save_file({f"{prefix}.{key}": value.contiguous() for prefix, part in
            [("audio", "musicconrec_model"), ("contrastive", "model")]
            for key, value in ck[part].items()}, out / "model.safetensors")
+shared = (ck["text_model"], ck["embedding_dim"])
 del ck
-classifier = MuLiX(out)
+second = root / "checkpoints/mulix_no_chord_beat.pt"
+if second.exists():
+    ck = torch.load(second, map_location="cpu", weights_only=True)
+    if ck.get("no_chord_beat") is not True or (ck["text_model"], ck["embedding_dim"]) != shared:
+        raise ValueError("Expected a no-chord-beat checkpoint matching the shared text and embedding config")
+    save_file({f"{prefix}.{key}": value.contiguous() for prefix, part in
+               [("audio", "musicconrec_model"), ("contrastive", "model")]
+               for key, value in ck[part].items()}, out / "model_no_chord_beat.safetensors")
+    del ck
+
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "tone.wav"
-    tone = torch.sin(torch.arange(16000) * (2 * torch.pi * 440 / 16000))
+    tone = torch.sin(torch.arange(176000) * (2 * torch.pi * 440 / 16000))
     sf.write(path, torch.stack([tone, tone], 1).numpy(), 16000)
-    result = classifier.classify(path, ["solo piano", "rock music", "a steady high tone"])
-    print(result)
-    assert len(result) == 3 and abs(sum(r["score"] for r in result) - 1) < 1e-5
+    for no_chord_beat in ([False, True] if second.exists() else [False]):
+        classifier = MuLiX(out, no_chord_beat=no_chord_beat)
+        result = classifier.classify(path, ["solo piano", "rock music", "a steady high tone"])
+        print(no_chord_beat, result)
+        assert len(result) == 3 and abs(sum(r["score"] for r in result) - 1) < 1e-5
+        del classifier
 shutil.copyfile(root / "hub_card.md", out / "README.md")
 (out / "requirements.txt").write_text("\n".join(line for line in (root / "requirements.txt").read_text().splitlines()
     if line.split("==")[0] in {"torch","torchaudio","transformers","soundfile","huggingface_hub","safetensors","numpy"}) + "\n")

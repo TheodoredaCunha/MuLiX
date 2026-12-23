@@ -12,7 +12,17 @@ tags:
 
 Rank English descriptions against a music clip without training a classifier.
 MuLiX combines MusicConRec audio features from EnCodec with E5-base-v2 text embeddings.
-The checkpoint includes both encoders and the learned projections in SafeTensors format.
+Choose between two trained MuLiX checkpoints. Both take audio and text only.
+The difference is how MusicConRec was pretrained.
+
+| MusicConRec pretraining | Python | Weights |
+| --- | --- | --- |
+| With chord-beat supervision (default) | `MuLiX()` | `model.safetensors` |
+| Reconstruction only | `MuLiX(no_chord_beat=True)` | `model_no_chord_beat.safetensors` |
+
+Each file contains both encoders and the learned projections. The full download
+includes both variants. To download only one, add `--exclude "model.safetensors"`
+for reconstruction only or `--exclude "model_no_chord_beat.safetensors"` for the default.
 
 ## Run locally
 
@@ -24,16 +34,19 @@ pip install huggingface_hub==0.36.2
 hf download theodoredc/MuLiX-Text-Audio --local-dir mulix
 cd mulix
 pip install -r requirements.txt
-python classify.py song.wav "solo acoustic piano" "distorted electric guitars and drums" "electronic dance music"
+python classify.py --no-chord-beat song.wav "solo acoustic piano" "distorted electric guitars and drums" "electronic dance music"
 ```
 
-Reuse the same model for multiple clips in Python.
+Omit `--no-chord-beat` for the default. To compare both variants in Python, download both files.
 
 ```python
 from classify import MuLiX
 
-model = MuLiX()  # use device="cuda" with a CUDA-enabled PyTorch installation
-print(model.classify("song.wav", ["slow piano ballad", "fast dance music"]))
+labels = ["slow piano ballad", "fast dance music"]
+for without in (False, True):
+    model = MuLiX(no_chord_beat=without)
+    print("Without chord-beat" if without else "With chord-beat", model.classify("song.wav", labels))
+    del model
 ```
 
 MuLiX reads the entire recording in consecutive ten-second segments, resamples each
